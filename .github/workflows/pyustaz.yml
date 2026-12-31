@@ -1,0 +1,46 @@
+name: PyUSTAZ Python tests
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        required: true
+        type: string
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run isolated tests
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          docker pull python:3.12-slim
+          python3 - <<'PY'
+          import os, json, base64, subprocess, tempfile, pathlib, re, resource
+          x=json.loads(base64.b64decode(os.environ['PAYLOAD'],validate=True))
+          assert re.fullmatch('[a-f0-9]{64}',x['id'])
+          assert 0<len(x['program'])<=7000 and 2<=len(x['inputs'])<=5
+          results=[]
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d); p.chmod(0o755)
+              (p/'solution.py').write_text(x['program']); (p/'solution.py').chmod(0o644)
+              for data in x['inputs']:
+                  name='pyustaz-'+os.urandom(8).hex()
+                  try:
+                      with tempfile.TemporaryFile() as out:
+                          r=subprocess.run(['docker','run','--rm','--name',name,'--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--user','65534:65534','--memory','128m','--cpus','1','--pids-limit','16','--ulimit','fsize=8192:8192','--log-driver','none','-i','-v',d+':/work:ro','python:3.12-slim','python','-I','-B','/work/solution.py'],input=(data+'\n').encode(),stdout=out,stderr=subprocess.DEVNULL,timeout=8, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE,(8192,8192)))
+                          out.seek(0); b=out.read(4097)
+                          results.append({'out':b.decode()} if r.returncode==0 and len(b)<=4096 else {'error':'ExecutionError'})
+                  except Exception:
+                      results.append({'error':'TimeoutOrRuntimeError'})
+                  finally:
+                      subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+          pathlib.Path('result.json').write_text(json.dumps({'id':x['id'],'results':results}))
+          PY
+      - name: Return result
+        env:
+          CALLBACK: ${{ secrets.GH_WORKER_URL }}
+          SECRET: ${{ secrets.GH_CALLBACK_SECRET }}
+        run: |
+          curl --fail --silent --show-error --max-time 20 -H "Authorization: Bearer $SECRET" -H 'Content-Type: application/json' --data-binary @result.json "${CALLBACK%/}/github-result"
