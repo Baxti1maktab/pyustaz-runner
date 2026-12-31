@@ -26,13 +26,13 @@ jobs:
         run: |
           command -v pdftotext >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
           python3 - <<'PY'
-          import os, json, base64, re, urllib.request, subprocess, tempfile, pathlib
+          import os, json, base64, re, urllib.request, urllib.error, subprocess, tempfile, pathlib
           x=json.loads(base64.b64decode(os.environ['PAYLOAD'],validate=True))
           assert re.fullmatch('[a-f0-9]{64}',x['id'])
           result={'id':x['id'],'mode':'pdf'}
           try:
-              req=urllib.request.Request(os.environ['CALLBACK'].rstrip('/')+'/github-pdf',data=json.dumps({'id':x['id']}).encode(),headers={'Authorization':'Bearer '+os.environ['SECRET'],'Content-Type':'application/json'})
-              with urllib.request.urlopen(req,timeout=30) as r: data=r.read(5242881)
+              req=urllib.request.Request(os.environ['CALLBACK'].rstrip('/')+'/github-pdf',data=json.dumps({'id':x['id']}).encode(),headers={'Authorization':'Bearer '+os.environ['SECRET'],'Content-Type':'application/json','User-Agent':'PyUSTAZ-PDF/11.1','Accept':'application/pdf'})
+              with urllib.request.urlopen(req,timeout=45) as r: data=r.read(5242881)
               assert len(data)<=5242880 and data.startswith(b'%PDF-')
               with tempfile.TemporaryDirectory() as d:
                   f=pathlib.Path(d)/'input.pdf'; f.write_bytes(data)
@@ -40,8 +40,17 @@ jobs:
               text=text.replace('\f','\n')
               assert 45<=len(text.strip())<=50000
               result['text']=text
+          except urllib.error.HTTPError as e:
+              stage='unknown'
+              try:
+                  value=json.loads(e.read(4096)).get('stage','unknown')
+                  if re.fullmatch(r'[a-zA-Z0-9_]{1,80}',value): stage=value
+              except Exception: pass
+              result['error']=f'PDF download HTTP {e.code} ({stage})'
+              print(result['error'])
           except Exception as e:
               result['error']='PDF extraction failed: '+type(e).__name__
+              print(result['error'])
           pathlib.Path('result.json').write_text(json.dumps(result))
           PY
       - name: Run isolated tests
