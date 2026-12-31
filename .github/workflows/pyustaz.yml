@@ -31,7 +31,7 @@ jobs:
           assert re.fullmatch('[a-f0-9]{64}',x['id'])
           result={'id':x['id'],'mode':'pdf'}
           try:
-              req=urllib.request.Request(os.environ['CALLBACK'].rstrip('/')+'/github-pdf',data=json.dumps({'id':x['id']}).encode(),headers={'Authorization':'Bearer '+os.environ['SECRET'],'Content-Type':'application/json','User-Agent':'PyUSTAZ-PDF/11.1','Accept':'application/pdf'})
+              req=urllib.request.Request(os.environ['CALLBACK'].rstrip('/')+'/github-pdf',data=json.dumps({'id':x['id']}).encode(),headers={'Authorization':'Bearer '+os.environ['SECRET'],'Content-Type':'application/json','User-Agent':'PyUSTAZ-PDF/11.2','Accept':'application/pdf'})
               with urllib.request.urlopen(req,timeout=45) as r: data=r.read(5242881)
               assert len(data)<=5242880 and data.startswith(b'%PDF-')
               with tempfile.TemporaryDirectory() as d:
@@ -71,10 +71,13 @@ jobs:
               for data in x['inputs']:
                   name='pyustaz-'+os.urandom(8).hex()
                   try:
-                      with tempfile.TemporaryFile() as out:
-                          r=subprocess.run(['docker','run','--rm','--name',name,'--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--user','65534:65534','--memory','128m','--cpus','1','--pids-limit','16','--ulimit','fsize=8192:8192','--log-driver','none','-i','-v',d+':/work:ro','python:3.12-slim','python','-I','-B','/work/solution.py'],input=(data+'\n').encode(),stdout=out,stderr=subprocess.DEVNULL,timeout=8, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE,(8192,8192)))
+                      with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                          r=subprocess.run(['docker','run','--rm','--name',name,'--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--user','65534:65534','--memory','128m','--cpus','1','--pids-limit','16','--ulimit','fsize=8192:8192','--log-driver','none','-i','-v',d+':/work:ro','python:3.12-slim','python','-I','-B','/work/solution.py'],input=(data+'\n').encode(),stdout=out,stderr=err,timeout=8, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE,(8192,8192)))
                           out.seek(0); b=out.read(4097)
-                          results.append({'out':b.decode()} if r.returncode==0 and len(b)<=4096 else {'error':'ExecutionError'})
+                          err.seek(0); diagnostic=err.read(8192).decode(errors='replace')
+                          names=re.findall(r'^([A-Za-z][A-Za-z0-9_]*(?:Error|Exception)):',diagnostic,re.M)
+                          lines=re.findall(r'File "/work/solution.py", line (\d+)',diagnostic)
+                          results.append({'out':b.decode()} if r.returncode==0 and len(b)<=4096 else {'error':names[-1][:40] if names else 'OutputLimit' if len(b)>4096 else 'ExecutionError','line':int(lines[-1]) if lines else 0})
                   except Exception:
                       results.append({'error':'TimeoutOrRuntimeError'})
                   finally:
