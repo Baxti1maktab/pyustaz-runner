@@ -11,7 +11,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Identify job
+        id: kind
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          python3 -c 'import os,json,base64; x=json.loads(base64.b64decode(os.environ["PAYLOAD"])); print("mode="+("pdf" if x.get("mode")=="pdf" else "test"))' >> "$GITHUB_OUTPUT"
+      - name: Extract PDF text
+        if: steps.kind.outputs.mode == 'pdf'
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+          CALLBACK: ${{ secrets.GH_WORKER_URL }}
+          SECRET: ${{ secrets.GH_CALLBACK_SECRET }}
+        run: |
+          command -v pdftotext >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
+          python3 - <<'PY'
+          import os, json, base64, re, urllib.request, subprocess, tempfile, pathlib
+          x=json.loads(base64.b64decode(os.environ['PAYLOAD'],validate=True))
+          assert re.fullmatch('[a-f0-9]{64}',x['id'])
+          result={'id':x['id'],'mode':'pdf'}
+          try:
+              req=urllib.request.Request(os.environ['CALLBACK'].rstrip('/')+'/github-pdf',data=json.dumps({'id':x['id']}).encode(),headers={'Authorization':'Bearer '+os.environ['SECRET'],'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=30) as r: data=r.read(5242881)
+              assert len(data)<=5242880 and data.startswith(b'%PDF-')
+              with tempfile.TemporaryDirectory() as d:
+                  f=pathlib.Path(d)/'input.pdf'; f.write_bytes(data)
+                  text=subprocess.check_output(['pdftotext','-layout','-enc','UTF-8',str(f),'-'],timeout=30).decode()
+              text=text.replace('\f','\n')
+              assert 45<=len(text.strip())<=50000
+              result['text']=text
+          except Exception as e:
+              result['error']='PDF extraction failed: '+type(e).__name__
+          pathlib.Path('result.json').write_text(json.dumps(result))
+          PY
       - name: Run isolated tests
+        if: steps.kind.outputs.mode == 'test'
         env:
           PAYLOAD: ${{ inputs.payload }}
         run: |
